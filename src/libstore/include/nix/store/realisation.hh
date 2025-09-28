@@ -9,6 +9,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include "nix/util/comparator.hh"
 #include "nix/util/signature/signer.hh"
+#include "nix/util/std-hash.hh"
 
 namespace nix {
 
@@ -46,12 +47,12 @@ struct DrvOutput
 
     static DrvOutput parse(const std::string &);
 
-    GENERATE_CMP(DrvOutput, me->drvHash, me->outputName);
+    bool operator==(const DrvOutput &) const = default;
+    auto operator<=>(const DrvOutput &) const = default;
 };
 
-struct Realisation
+struct UnkeyedRealisation
 {
-    DrvOutput id;
     StorePath outPath;
 
     StringSet signatures;
@@ -64,22 +65,35 @@ struct Realisation
      */
     std::map<DrvOutput, StorePath> dependentRealisations;
 
-    std::string fingerprint() const;
-    void sign(const Signer &);
-    bool checkSignature(const PublicKeys & publicKeys, const std::string & sig) const;
-    size_t checkSignatures(const PublicKeys & publicKeys) const;
+    std::string fingerprint(const DrvOutput & key) const;
 
-    static std::set<Realisation> closure(Store &, const std::set<Realisation> &);
-    static void closure(Store &, const std::set<Realisation> &, std::set<Realisation> & res);
+    void sign(const DrvOutput & key, const Signer &);
 
-    bool isCompatibleWith(const Realisation & other) const;
+    bool checkSignature(const DrvOutput & key, const PublicKeys & publicKeys, const std::string & sig) const;
 
-    StorePath getPath() const
+    size_t checkSignatures(const DrvOutput & key, const PublicKeys & publicKeys) const;
+
+    const StorePath & getPath() const
     {
         return outPath;
     }
 
-    GENERATE_CMP(Realisation, me->id, me->outPath);
+    // TODO sketchy that it avoids signatures
+    GENERATE_CMP(UnkeyedRealisation, me->outPath);
+};
+
+struct Realisation : UnkeyedRealisation
+{
+    DrvOutput id;
+
+    bool isCompatibleWith(const UnkeyedRealisation & other) const;
+
+    static std::set<Realisation> closure(Store &, const std::set<Realisation> &);
+
+    static void closure(Store &, const std::set<Realisation> &, std::set<Realisation> & res);
+
+    bool operator==(const Realisation &) const = default;
+    auto operator<=>(const Realisation &) const = default;
 };
 
 /**
@@ -103,12 +117,13 @@ struct OpaquePath
 {
     StorePath path;
 
-    StorePath getPath() const
+    const StorePath & getPath() const
     {
         return path;
     }
 
-    GENERATE_CMP(OpaquePath, me->path);
+    bool operator==(const OpaquePath &) const = default;
+    auto operator<=>(const OpaquePath &) const = default;
 };
 
 /**
@@ -116,7 +131,7 @@ struct OpaquePath
  */
 struct RealisedPath
 {
-    /*
+    /**
      * A path is either the result of the realisation of a derivation or
      * an opaque blob that has been directly added to the store
      */
@@ -138,13 +153,14 @@ struct RealisedPath
     /**
      * Get the raw store path associated to this
      */
-    StorePath path() const;
+    const StorePath & path() const;
 
     void closure(Store & store, Set & ret) const;
     static void closure(Store & store, const Set & startPaths, Set & ret);
     Set closure(Store & store) const;
 
-    GENERATE_CMP(RealisedPath, me->raw);
+    bool operator==(const RealisedPath &) const = default;
+    auto operator<=>(const RealisedPath &) const = default;
 };
 
 class MissingRealisation : public Error
@@ -165,6 +181,25 @@ public:
     }
 };
 
+inline std::size_t hash_value(const DrvOutput & drvOutput)
+{
+    std::size_t hash = std::hash<nix::Hash>{}(drvOutput.drvHash);
+    nix::hash_combine(hash, std::hash<std::string>{}(drvOutput.outputName));
+    return hash;
+}
+
 } // namespace nix
 
+template<>
+struct std::hash<nix::DrvOutput>
+{
+    using is_avalanching = std::true_type;
+
+    std::size_t operator()(const nix::DrvOutput & s) const noexcept
+    {
+        return nix::hash_value(s);
+    }
+};
+
+JSON_IMPL(nix::UnkeyedRealisation)
 JSON_IMPL(nix::Realisation)
