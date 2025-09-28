@@ -1,4 +1,5 @@
 #include "nix/store/store-api.hh"
+#include "nix/util/json-impls.hh"
 
 #include <boost/unordered/concurrent_flat_map.hpp>
 
@@ -76,6 +77,8 @@ struct DummyStore : virtual Store
     {
         UnkeyedValidPathInfo info;
         ref<MemorySourceAccessor> contents;
+
+        bool operator==(const PathInfoAndContents & other) const;
     };
 
     /**
@@ -96,6 +99,8 @@ struct DummyStore : virtual Store
         , config(config)
     {
     }
+
+    bool operator==(const DummyStore & other) const;
 };
 
 ref<Store> DummyStoreConfig::openStore() const
@@ -103,4 +108,15 @@ ref<Store> DummyStoreConfig::openStore() const
     return openDummyStore();
 }
 
+template<>
+struct json_avoids_null<DummyStore::PathInfoAndContents> : std::true_type
+{};
+
+template<>
+struct json_avoids_null<ref<nix::DummyStore>> : std::true_type
+{};
+
 } // namespace nix
+
+JSON_IMPL(nix::DummyStore::PathInfoAndContents)
+JSON_IMPL(nix::ref<nix::DummyStore>)

@@ -2,6 +2,7 @@
 #include "nix/util/archive.hh"
 #include "nix/util/callback.hh"
 #include "nix/util/memory-source-accessor.hh"
+#include "nix/util/json-utils.hh"
 #include "nix/store/dummy-store.hh"
 #include "nix/store/realisation.hh"
 
@@ -14,6 +15,16 @@ std::string DummyStoreConfig::doc()
     return
 #include "dummy-store.md"
         ;
+}
+
+bool DummyStore::PathInfoAndContents::operator==(const PathInfoAndContents & other) const
+{
+    return info == other.info && contents->root == other.contents->root;
+}
+
+bool DummyStore::operator==(const DummyStore & other) const
+{
+    return contents == other.contents && buildTrace == other.buildTrace;
 }
 
 namespace {
@@ -292,3 +303,67 @@ ref<DummyStore> DummyStore::Config::openDummyStore() const
 static RegisterStoreImplementation<DummyStore::Config> regDummyStore;
 
 } // namespace nix
+
+namespace nlohmann {
+
+using namespace nix;
+
+DummyStore::PathInfoAndContents adl_serializer<DummyStore::PathInfoAndContents>::from_json(const json & json)
+{
+    auto & obj = getObject(json);
+    return DummyStore::PathInfoAndContents{
+        .info = valueAt(obj, "info"),
+        .contents = make_ref<MemorySourceAccessor>(valueAt(obj, "contents")),
+    };
+}
+
+void adl_serializer<DummyStore::PathInfoAndContents>::to_json(json & json, const DummyStore::PathInfoAndContents & val)
+{
+    json = {
+        {"info", val.info},
+        {"contents", *val.contents},
+    };
+}
+
+ref<DummyStore> adl_serializer<ref<DummyStore>>::from_json(const json & json)
+{
+    auto & obj = getObject(json);
+    ref<DummyStore> res = [&] {
+        auto cfg = make_ref<DummyStore::Config>(DummyStore::Config::Params{});
+        const_cast<PathSetting &>(cfg->storeDir_).set(getString(valueAt(obj, "store-dir")));
+        cfg->readOnly = true;
+        return cfg->openDummyStore();
+    }();
+    for (auto & [k, v] : getObject(valueAt(obj, "contents")))
+        res->contents.insert({StorePath{k}, v});
+    for (auto & [k, v] : getObject(valueAt(obj, "build-trace")))
+        res->buildTrace.insert({DrvOutput::parse(k), make_ref<UnkeyedRealisation>(v)});
+    return res;
+}
+
+void adl_serializer<ref<DummyStore>>::to_json(json & json, const ref<DummyStore> & val)
+{
+    json = {
+        {"store-dir", val->storeDir},
+        {"contents",
+         [&] {
+             auto obj = json::object();
+             val->contents.cvisit_all([&](const auto & kv) {
+                 auto & [k, v] = kv;
+                 obj[k.to_string()] = v;
+             });
+             return obj;
+         }()},
+        {"build-trace",
+         [&] {
+             auto obj = json::object();
+             val->buildTrace.cvisit_all([&](const auto & kv) {
+                 auto & [k, v] = kv;
+                 obj[k.to_string()] = *v;
+             });
+             return obj;
+         }()},
+    };
+}
+
+} // namespace nlohmann
